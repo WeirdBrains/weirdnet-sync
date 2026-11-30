@@ -1,0 +1,32 @@
+[package]
+name = "weirdnet-release"
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.85"
+description = "The shared WeirdBrains release tool (weirdnet-project-helpers)"
+authors = ["Weird Brains LLC"]
+publish = false
+default-run = "weirdnet-release"
+
+# Its own workspace root, so a vendored copy (PROJECT/scripts/weirdnet-release) builds on its
+# own instead of being claimed by the project's workspace.
+[workspace]
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
+fancy-regex = "0.14"
+flate2 = "1"
+indexmap = "2"
+jiff = "0.2"
+regex = "1"
+serde_json = "1"
+sha2 = "0.10"
+tar = "0.4"
+tempfile = "3"
+toml = { version = "0.8", features = ["preserve_order"] }
+ureq = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+debug = false

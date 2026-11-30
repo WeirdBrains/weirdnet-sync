@@ -1,9 +1,9 @@
 # weirdnet-sync release config for the shared WeirdBrains release script
-# (scripts/weirdnet_release.py, vendored byte-identical from weirdnet-project-helpers; never edit it).
+# (scripts/weirdnet-release/run, vendored byte-identical from weirdnet-project-helpers; never edit it).
 #
-#   python3 scripts/weirdnet_release.py --dry-run "Short summary"   # then without --dry-run
+#   scripts/weirdnet-release/run --dry-run "Short summary"   # then without --dry-run
 #
-helpers = "0.3.2"
+helpers = "0.5.0"
 project = "weirdnet-sync"
 timezone = "America/New_York"
 

@@ -1,0 +1,6 @@
+#!/bin/sh
+# Build (on first use) and run this vendored weirdnet-release from anywhere in the project:
+#   scripts/weirdnet-release/run validate
+# Needs cargo. Set CARGO_TARGET_DIR to keep the build out of the checkout.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec cargo run --quiet --locked --manifest-path "$here/Cargo.toml" --bin weirdnet-release -- "$@"
