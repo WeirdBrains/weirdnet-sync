@@ -2,6 +2,16 @@
 
 Running log for [weirdnet-sync](https://github.com/WeirdBrains/weirdnet-sync), newest first. Shared rules: the collective `AGENTS.md` of [Weird Brains](https://weirdbrains.com) projects.
 
+## 2026-12-01: released v0.8.6
+
+What changed: [`a1273c2`](https://github.com/WeirdBrains/weirdnet-sync/commit/a1273c2ff8e81adf644c143a9863fd98254be9dc) (`release: v0.8.6`, tag [`v0.8.6`](https://github.com/WeirdBrains/weirdnet-sync/releases/tag/v0.8.6)), published as [weirdnet-sync 0.8.6](https://crates.io/crates/weirdnet-sync/0.8.6) ([docs.rs](https://docs.rs/weirdnet-sync/0.8.6)) with the shared release script (`--patch`).
+
+Checks run: CI green on Linux, macOS and Windows for the change and the release commit; the release script's checks; `cargo semver-checks` against 0.8.5 (no semver update required). docs.rs built 0.8.6. The site ([net.weirdbrains.com](https://net.weirdbrains.com/crates/sync)) shows 0.8.6.
+
+Not tested: see the entry below.
+
+Next: Cortex can move from `=0.8.5` to 0.8.6. Terms already raised stay where they are (they only go up).
+
 ## 2026-12-01: lease terms no longer climb while a standby retries (for 0.8.6)
 
 What changed: [`74298c0`](https://github.com/WeirdBrains/weirdnet-sync/commit/74298c0728b974ecb3d28ce487d9d0c8207133c1) (fix and regression test), plus this commit (README, CHANGELOG). Reported from Cortex paper clusters, whose `cortex.primary` term jumped on restart (6 to 1349, 2 to 27185).
