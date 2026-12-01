@@ -481,6 +481,54 @@ fn job_rules_hold_voters_to_candidates_and_the_takeover_wait() {
     assert_eq!((v.status, v.claim), (JobStatus::Claimed, Some((me, h2.term()))));
 }
 
+/// A voter that restarted refuses a new term during its start-up grace, so it holds no promise
+/// for the holder elected meanwhile until the holder's next renewal reaches it. A standby that
+/// asks in that window gets this voter's grant (and nobody else's) for a term above the
+/// holder's; from then on the voter refuses the holder's renewals (an older term) and grants
+/// each retry of the standby. Each failed retry used to use up a term, so the term climbed by
+/// one per retry for as long as the holder lived (thousands over a few days), and the next
+/// election started above all of them.
+#[test]
+fn a_standby_retrying_while_the_holder_lives_does_not_inflate_the_term() {
+    let p = pool(3);
+    let (a, b, c) = (&p.nodes[0], &p.nodes[1], &p.nodes[2]);
+    let n = name("cortex.primary");
+    let first = got(|| a.leases.acquire(&n, &cfg()));
+    a.leases.release(first, &cfg());
+    // c's voter restarts (keeping its terms) and refuses new terms for its grace.
+    let restarted = {
+        let st = c.st.lock().unwrap();
+        Voter::import(&st.voter.as_ref().unwrap().export(), Voters::Role(ROLE.into())).unwrap().with_max_duration(LEASE)
+    };
+    c.st.lock().unwrap().set_voter(Some(restarted));
+    // a is elected again by a and b; c refuses (grace).
+    let mut h = got(|| a.leases.acquire(&n, &cfg()));
+    let t = h.term();
+    let grace_end = Instant::now() + LEASE;
+    while Instant::now() + Duration::from_millis(800) < grace_end {
+        std::thread::sleep(Duration::from_millis(400));
+        a.leases.renew(&mut h, &cfg()).unwrap();
+    }
+    std::thread::sleep(grace_end.saturating_duration_since(Instant::now()) + Duration::from_millis(100));
+    assert!(c.st.lock().unwrap().voter.as_ref().unwrap().max_term(&n) < t, "c never granted a's term");
+    // b stands after c's grace and before a's next renewal, then retries while a renews.
+    for _ in 0..8 {
+        match b.leases.acquire(&n, &cfg()) {
+            Err(LeaseError::Held { .. }) => {}
+            other => panic!("a holds the lease, got {other:?}"),
+        }
+        a.leases.renew(&mut h, &cfg()).unwrap();
+        assert!(h.is_valid());
+    }
+    let at_c = c.st.lock().unwrap().voter.as_ref().unwrap().max_term(&n);
+    let seen = b.leases.term_seen(&n);
+    assert!(at_c <= t.next() && seen <= t.next(), "retries inflated the term: holder at {t}, c at {at_c}, b saw {seen}");
+    // Once a lets go, b wins the next term above a's.
+    a.leases.release(h, &cfg());
+    let hb = got(|| b.leases.acquire(&n, &cfg()));
+    assert_eq!(hb.term(), t.next());
+}
+
 #[test]
 fn an_identity_voter_keeps_its_terms_across_a_restart() {
     let tmp = tempfile::tempdir().unwrap();

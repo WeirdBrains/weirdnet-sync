@@ -418,6 +418,11 @@ impl Voter {
         self.slots.get(name).map(|s| s.max_term).unwrap_or_default()
     }
 
+    /// Who the highest term for `name` went to.
+    fn max_holder(&self, name: &LeaseName) -> Option<&str> {
+        self.slots.get(name).map(|s| s.max_holder.as_str())
+    }
+
     pub fn candidates(&self) -> &Voters {
         &self.candidates
     }
@@ -634,6 +639,10 @@ pub struct Leases {
     state: Arc<Mutex<SyncState>>,
     addrs: AddrBook,
     terms: Arc<Mutex<HashMap<LeaseName, Term>>>,
+    /// Per lease, the term this device last asked for and some voter granted, though not a
+    /// majority (since 0.8.6). It is asked for again while no voter shows one as high, so
+    /// retrying while a holder lives doesn't climb a term per try.
+    tried: Arc<Mutex<HashMap<LeaseName, Term>>>,
 }
 
 enum Answer {
@@ -644,7 +653,7 @@ enum Answer {
 
 impl Leases {
     pub fn new(node: Arc<SyncNode>, state: Arc<Mutex<SyncState>>) -> Self {
-        Self { node, state, addrs: Arc::new(|_| Vec::new()), terms: Arc::default() }
+        Self { node, state, addrs: Arc::new(|_| Vec::new()), terms: Arc::default(), tried: Arc::default() }
     }
 
     /// The shared state the leases use.
@@ -668,6 +677,23 @@ impl Leases {
     /// a holder whose term is below it has lost the lease (since 0.8.1).
     pub fn term_seen(&self, name: &LeaseName) -> Term {
         self.known_term(name)
+    }
+
+    /// The term to ask for next: the one last tried and not won while every term seen elsewhere
+    /// is below it (the voters that granted it grant it again as theirs), else one above every
+    /// term seen.
+    fn next_term(&self, name: &LeaseName, me: &str) -> Term {
+        let learned = self.terms.lock().map(|t| t.get(name).copied().unwrap_or_default()).unwrap_or_default();
+        let (voted, voted_mine) =
+            self.state.lock().ok().and_then(|st| st.voter.as_ref().map(|v| (v.max_term(name), v.max_holder(name) == Some(me)))).unwrap_or_default();
+        let tried = self.tried.lock().ok().and_then(|t| t.get(name).copied());
+        if let Some(tried) = tried {
+            let elsewhere = if voted_mine && voted == tried { learned } else { learned.max(voted) };
+            if elsewhere < tried {
+                return tried;
+            }
+        }
+        learned.max(voted).next()
     }
 
     fn learn(&self, name: &LeaseName, term: Term) {
@@ -764,7 +790,7 @@ impl Leases {
         if !voters.contains(&me) {
             return Err(LeaseError::NotEligible);
         }
-        let term = self.known_term(name).next();
+        let term = self.next_term(name, &me);
         let ask = LeaseAsk {
             name: name.clone(),
             term,
@@ -775,12 +801,18 @@ impl Leases {
         let t0 = Instant::now();
         let answers = self.ask_all(&voters, &me, &Message::LeaseAsk(ask), needed, ask_wait(cfg));
         let granted: Vec<Duration> = answers.iter().filter_map(|a| if let Answer::Grant(d) = a { Some(*d) } else { None }).collect();
-        // A term some voter granted is used up; one nobody granted can be asked for again, so
-        // retrying while a holder lives doesn't inflate the terms.
-        if !granted.is_empty() {
-            self.learn(name, term);
+        // A term only some voters granted is asked for again next time (they grant it again as
+        // this device's; a voter that gave it or a higher one to another device shows that and
+        // the next try goes above it), so retrying while a holder lives doesn't climb the terms.
+        if let Ok(mut t) = self.tried.lock() {
+            if granted.len() >= needed {
+                t.remove(name);
+            } else if !granted.is_empty() {
+                t.insert(name.clone(), term);
+            }
         }
         if granted.len() >= needed {
+            self.learn(name, term);
             let handle = LeaseHandle { name: name.clone(), term, holder: me.clone(), valid_until: valid_until(t0, &granted, cfg) };
             if let Some(typ) = &cfg.record_type
                 && let Ok(mut st) = self.state.lock()
