@@ -6,6 +6,8 @@ All notable changes to weirdnet-sync are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.6] - 2026-12-01
+
 ### Fixed
 
 - A candidate that got only some voters' grants asks for the same term again next time instead of the next one, while no voter shows a term as high. A voter that missed the holder's new term during its restart grace and then granted a standby's ask used to grant every retry of that standby, so the lease term climbed by one per retry (about every 10 s) for as long as the holder held, and the next election started above all of them. Voter rules are unchanged; fencing was never affected.
@@ -194,7 +196,8 @@ Releases as 0.7.0 (breaking: `SyncState::seed` is an `Option`, `Roster` and `Key
 
 - HLC, op log, LWW registers, OR-sets, tombstone GC, SyncKey page sealing, roster / self-cert / revocation, and the `weirdnet-sync/v1` protocol over `weirdnet-net` 0.6.0.
 
-[Unreleased]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.5...HEAD
+[Unreleased]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.6...HEAD
+[0.8.6]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.3...v0.8.4
 [0.8.3]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.2...v0.8.3
