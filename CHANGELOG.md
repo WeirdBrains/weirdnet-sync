@@ -6,6 +6,10 @@ All notable changes to weirdnet-sync are listed here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A candidate that got only some voters' grants asks for the same term again next time instead of the next one, while no voter shows a term as high. A voter that missed the holder's new term during its restart grace and then granted a standby's ask used to grant every retry of that standby, so the lease term climbed by one per retry (about every 10 s) for as long as the holder held, and the next election started above all of them. Voter rules are unchanged; fencing was never affected.
+
 ## [0.8.5] - 2026-11-26
 
 ### Added

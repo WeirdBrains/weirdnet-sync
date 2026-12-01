@@ -2,6 +2,22 @@
 
 Running log for [weirdnet-sync](https://github.com/WeirdBrains/weirdnet-sync), newest first. Shared rules: the collective `AGENTS.md` of [Weird Brains](https://weirdbrains.com) projects.
 
+## 2026-12-01: lease terms no longer climb while a standby retries (for 0.8.6)
+
+What changed: [`74298c0`](https://github.com/WeirdBrains/weirdnet-sync/commit/74298c0728b974ecb3d28ce487d9d0c8207133c1) (fix and regression test), plus this commit (README, CHANGELOG). Reported from Cortex paper clusters, whose `cortex.primary` term jumped on restart (6 to 1349, 2 to 27185).
+
+- Cause: `Leases::acquire` used up every term any voter granted, even without a majority. A voter that restarted refuses new terms for its grace, so it holds no promise for a holder elected meanwhile until that holder's next renewal reaches it. A standby asking in that window got that voter's grant for a term above the holder's; from then on the voter refused the holder's renewals (an older term) and granted each retry of the standby, which then went one term higher. The term climbed by one per `Held` retry (about every 10 s with 10 s leases) for as long as the holder lived, and the next election started above it: about 9.9 s per term on both clusters (3.7 h and 3 d 4 h).
+- Fix: a term only some voters granted is remembered and asked for again while every term seen elsewhere (answers, and this device's own voter unless it holds that very term for this device) is below it. The voters that granted it grant it again under the existing renewal rule; a voter that gave it or a higher one to another device shows that, and the next try goes one above. No voter rule changes, no wire change, no API change.
+- Not changed: the voter that lost track of the holder still refuses that holder's renewals until the next election (the holder keeps its majority from the other voters).
+
+Checks run: `scripts/weirdnet_release.py validate`; `cargo fmt --check`; `cargo clippy --locked --all-targets` (default and `--all-features`) with `-D warnings`; `cargo test --locked` default, `--all-features` and `--no-default-features` (111 tests: the 110 before plus `a_standby_retrying_while_the_holder_lives_does_not_inflate_the_term`, which fails on 0.8.5 with the term going 2 to 10 over 8 retries); `tests/lease.rs` 5 more times; `cargo doc --no-deps` with `-D warnings`; `cargo semver-checks` against 0.8.5 (no semver update required).
+
+Not tested: a real network (all tests use the in-memory transport); a Cortex cluster on the fix (Cortex pins 0.8.5).
+
+What's left: release 0.8.6; Cortex can move to it.
+
+Next: release with the shared script once CI is green on Linux, macOS and Windows, then update the site.
+
 ## 2026-11-26: released v0.8.5
 
 What changed: [`8fc693e`](https://github.com/WeirdBrains/weirdnet-sync/commit/8fc693e06daeaeef1a7b1e43aa5fbfab64b24c4b) (`release: v0.8.5`, tag [`v0.8.5`](https://github.com/WeirdBrains/weirdnet-sync/releases/tag/v0.8.5)), published as [weirdnet-sync 0.8.5](https://crates.io/crates/weirdnet-sync/0.8.5) ([docs.rs](https://docs.rs/weirdnet-sync/0.8.5)) with the shared release script (`--patch`).
