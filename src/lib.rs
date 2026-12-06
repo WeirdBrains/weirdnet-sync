@@ -30,7 +30,7 @@ pub use lease::{
     Elector, FenceGuard, LEASE_TYPE, LeaseConfig, LeaseError, LeaseHandle, LeaseLimits, LeaseName, LeaseRecord, LeaseState, Leases, Stale, Term,
     Voter, Voters,
 };
-pub use log::{LogEntry, OpLog, Page as LogPage};
+pub use log::{Compaction, LogEntry, OpLog, Page as LogPage, PrunePolicy, PruneReport, STUB_VERSION};
 pub use merge::{CONFLICT_KEEP_MS, Lww, OrSet, TOMBSTONE_GC_MS, can_gc_tombstone, edit_vs_delete, folder_cycle, lww};
 pub use net::{
     LinkBundle, MergeOutcome, PullOutcome, PullTypesOutcome, SyncHandler, SyncState, node_config, pull_chunks, pull_from, pull_from_outcome,

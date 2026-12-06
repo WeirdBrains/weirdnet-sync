@@ -288,7 +288,7 @@ impl crate::net::SyncState {
 
     /// The full value of `e`: its `op`, its inline value, or its reassembled chunks,
     /// opened when sealed. `Pending` lists chunks still to pull. An entry of a sealed
-    /// type that is not sealed is refused.
+    /// type that is not sealed is refused, and so is a stub ([`LogEntry::is_stub`]).
     pub fn read(&self, e: &LogEntry) -> Result<RecordValue> {
         self.read_scheme(e).map(|(v, _)| v)
     }
@@ -297,6 +297,9 @@ impl crate::net::SyncState {
     /// type-scoped record key (`Some(true)`), the epoch key (`Some(false)`), or is not
     /// sealed or not ready (`None`).
     fn read_scheme(&self, e: &LogEntry) -> Result<(RecordValue, Option<bool>)> {
+        if e.is_stub() {
+            return Err(SyncError::Protocol("a pruned entry (stub) has no value".into()));
+        }
         let sealed_type = self.options(&e.typ).sealed;
         let Some(v) = &e.value else {
             if sealed_type {
@@ -453,10 +456,11 @@ impl crate::net::SyncState {
         }
     }
 
-    /// The latest entry of every record of `typ` (by HLC).
+    /// The latest entry of every record of `typ` (by HLC). Stubs ([`LogEntry::is_stub`]) are
+    /// skipped, so a record whose tombstone was pruned is absent.
     pub fn latest_entries(&self, typ: &str) -> Vec<&LogEntry> {
         let mut latest: BTreeMap<&str, &LogEntry> = BTreeMap::new();
-        for e in self.log.iter().filter(|e| e.typ == typ) {
+        for e in self.log.iter().filter(|e| e.typ == typ && !e.is_stub()) {
             let slot = latest.entry(e.record_id.as_str()).or_insert(e);
             if e.hlc.cmp_total(&slot.hlc).is_gt() {
                 *slot = e;

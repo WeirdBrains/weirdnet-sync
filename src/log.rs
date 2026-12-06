@@ -1,9 +1,32 @@
 //! Append-only per-node op log. A device never rewrites another node's entries.
+//!
+//! # Pruning (0.8.7)
+//!
+//! [`OpLog::prune_superseded`] and [`OpLog::prune_tombstones`] shrink the log in place
+//! without leaving holes: an entry that no longer matters becomes a *stub*, which keeps
+//! `node_id`, `seq`, `hlc`, `typ` and `record_id` and drops `op` and `value`
+//! ([`LogEntry::is_stub`]). Seqs stay contiguous, so [`OpLog::contiguous`] and cursors
+//! are unchanged.
+//!
+//! Stubs never go on the wire. [`OpLog::page`] and [`OpLog::page_of_type`] walk past them
+//! as they walk past seqs of other types, and `to_seq` covers them, so a puller of any
+//! version (0.7.1 and up) advances its cursor over a stub without ever seeing one.
+//! [`crate::SyncState::latest_entries`] skips stubs and [`crate::SyncState::read`] refuses
+//! one. An application that walks [`OpLog::iter`] itself treats a stub as "no value here":
+//! never apply it, never decode its empty `op`.
+//!
+//! Only prune types whose every entry replaces the whole record (last writer wins by HLC);
+//! a type whose entries are deltas must not be listed in [`PrunePolicy`].
 use crate::hlc::{Hlc, NodeId};
+use crate::merge::can_gc_tombstone;
 use crate::protocol::PAGE_BUDGET;
-use crate::record::{Value, is_chunk_type};
+use crate::record::{Value, chunk_type, is_chunk_type};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+/// [`Value::v`] of a stub ([`LogEntry::is_stub`]). It is newer than any value format, so a
+/// reader that somehow got a stub refuses it instead of reading an empty value.
+pub const STUB_VERSION: u32 = u32::MAX;
 
 /// One mutation in some node's log. `op` is the application's encoding; unknown `typ`
 /// values are stored and skipped by the application so a newer device can talk to an older one.
@@ -26,6 +49,26 @@ impl LogEntry {
     /// Rough encoded size, for page budgeting.
     pub fn wire_size(&self) -> usize {
         64 + self.typ.len() + self.record_id.len() + self.op.len() + self.value.as_ref().map_or(0, Value::wire_size)
+    }
+
+    /// Whether this entry is a stub left by pruning: its `op` and value are gone and only
+    /// its place in the log (node, seq, HLC, type, record id) is kept. Never apply one.
+    pub fn is_stub(&self) -> bool {
+        self.value.as_ref().is_some_and(|v| v.v == STUB_VERSION)
+    }
+
+    /// This entry as a stub: the same node, seq, HLC, type and record id, with an empty
+    /// `op` and a [`STUB_VERSION`] value.
+    pub fn to_stub(&self) -> LogEntry {
+        LogEntry {
+            node_id: self.node_id.clone(),
+            seq: self.seq,
+            hlc: self.hlc.clone(),
+            typ: self.typ.clone(),
+            record_id: self.record_id.clone(),
+            op: Vec::new(),
+            value: Some(Value { v: STUB_VERSION, seal: None, body: Vec::new(), blob: None }),
+        }
     }
 }
 
@@ -56,6 +99,8 @@ pub struct OpLog {
     chunk_index: HashMap<(String, String), Vec<(String, u64)>>,
     /// Entries whose value is chunked, by type.
     blobs: HashMap<String, BTreeSet<(String, u64)>>,
+    /// What pruning has done so far ([`OpLog::compaction`]).
+    compaction: Compaction,
 }
 
 impl OpLog {
@@ -116,7 +161,8 @@ impl OpLog {
     /// Ops of `typ` from `node` with `after_seq < seq <= known_to`, up to `limit` ops and
     /// [`PAGE_BUDGET`] bytes. Missing seqs in that range are other types and are skipped, so
     /// `known_to` must be [`OpLog::cursor_for`] (or less). `to_seq` is the last seq walked,
-    /// which may be past the last op returned; a puller resumes after it.
+    /// which may be past the last op returned; a puller resumes after it. Stubs
+    /// ([`LogEntry::is_stub`]) are walked past and never sent.
     pub fn page_of_type(&self, node: &NodeId, typ: &str, after_seq: u64, known_to: u64, limit: usize) -> Page {
         let mut ops = Vec::new();
         let mut bytes = 0usize;
@@ -124,7 +170,7 @@ impl OpLog {
         if known_to > after_seq {
             let mut full = false;
             for (_, e) in self.entries.range((node.0.clone(), after_seq + 1)..=(node.0.clone(), known_to)) {
-                if e.typ == typ {
+                if e.typ == typ && !e.is_stub() {
                     let add = e.wire_size();
                     if !ops.is_empty() && (ops.len() >= limit || bytes + add > PAGE_BUDGET) {
                         full = true;
@@ -174,6 +220,9 @@ impl OpLog {
     }
 
     fn index(&mut self, e: &LogEntry) {
+        if e.is_stub() {
+            return;
+        }
         if is_chunk_type(&e.typ) {
             self.chunk_index.entry((e.typ.clone(), e.record_id.clone())).or_default().push((e.node_id.0.clone(), e.seq));
         }
@@ -220,16 +269,24 @@ impl OpLog {
         self.entries.is_empty()
     }
 
-    /// Entries of `node` with `seq > after_seq`, up to `limit` and [`PAGE_BUDGET`] plaintext bytes.
+    /// Entries of `node` with `seq > after_seq`, up to `limit` and [`PAGE_BUDGET`] plaintext
+    /// bytes, stopping at the first missing seq. Stubs are walked past and left out;
+    /// `to_seq` is the last seq walked, so it may be past the last op returned.
     pub fn page(&self, node: &NodeId, after_seq: u64, limit: usize) -> Page {
         let mut ops = Vec::new();
         let mut bytes = 0usize;
+        let mut walked = after_seq;
         for seq in (after_seq + 1).. {
             let Some(e) = self.entries.get(&(node.0.clone(), seq)) else { break };
+            if e.is_stub() {
+                walked = seq;
+                continue;
+            }
             let add = e.wire_size();
             if !ops.is_empty() && (ops.len() >= limit || bytes + add > PAGE_BUDGET) {
                 break;
             }
+            walked = seq;
             if add > PAGE_BUDGET && ops.is_empty() {
                 // A single oversized op still goes out: the app must not write one this large,
                 // but dropping it would stall the cursor.
@@ -243,8 +300,7 @@ impl OpLog {
             }
         }
         let from_seq = ops.first().map(|e| e.seq).unwrap_or(after_seq);
-        let to_seq = ops.last().map(|e| e.seq).unwrap_or(after_seq);
-        Page { node_id: node.clone(), from_seq, to_seq, ops }
+        Page { node_id: node.clone(), from_seq, to_seq: walked, ops }
     }
 
     /// Integrate a remote page. Existing entries of that node are left untouched; gaps are
@@ -270,6 +326,160 @@ impl OpLog {
         added
     }
 
+    /// What pruning has done to this log so far. Persist it next to the log and restore it
+    /// with [`OpLog::set_compaction`] after loading.
+    pub fn compaction(&self) -> &Compaction {
+        &self.compaction
+    }
+
+    /// Restore a watermark persisted from [`OpLog::compaction`].
+    pub fn set_compaction(&mut self, compaction: Compaction) {
+        self.compaction = compaction;
+    }
+
+    /// Turn every entry of `policy`'s types that a later entry of the same record
+    /// supersedes into a stub (see the [module docs](self)). "Later" is by HLC
+    /// ([`Hlc::cmp_total`]) across every node, and only an entry this log can serve
+    /// supersedes another: its seq is within [`OpLog::cursor_for`] of its node and type. So
+    /// a puller walking past a stub can always get what replaced it from here. With
+    /// [`PrunePolicy::chunks`], chunks only the stubbed values referenced become stubs too.
+    /// Run it on the live state, not on a snapshot that is later merged back.
+    pub fn prune_superseded(&mut self, policy: &PrunePolicy) -> PruneReport {
+        let latest = self.latest_known(policy);
+        let victims: Vec<(String, u64)> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| !e.is_stub() && policy.covers(&e.typ))
+            .filter(|(_, e)| {
+                latest.get(&(e.typ.clone(), e.record_id.clone())).and_then(|k| self.entries.get(k)).is_some_and(|l| e.hlc.cmp_total(&l.hlc).is_lt())
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut report = PruneReport { entries: victims.len(), ..PruneReport::default() };
+        self.stub_entries(victims, policy.chunks, &mut report);
+        self.compaction.runs += 1;
+        report
+    }
+
+    /// Drop deletes that every peer has applied: for each record of `policy`'s types whose
+    /// latest servable entry `is_tombstone` and may go by [`can_gc_tombstone`] (at least
+    /// [`crate::TOMBSTONE_GC_MS`] old at `now_ms`, and `every_peer_past` it), that entry and
+    /// every earlier one of the record become stubs, and the record is gone from
+    /// [`crate::SyncState::latest_entries`]. `every_peer_past` must be true only when every
+    /// known peer has applied the delete; otherwise a peer still holding an older value
+    /// would bring the record back. Chunks follow [`PrunePolicy::chunks`].
+    pub fn prune_tombstones(
+        &mut self,
+        policy: &PrunePolicy,
+        now_ms: u64,
+        is_tombstone: impl Fn(&LogEntry) -> bool,
+        every_peer_past: impl Fn(&LogEntry) -> bool,
+    ) -> PruneReport {
+        let mut gone: HashMap<(String, String), Hlc> = HashMap::new();
+        for (rec, key) in self.latest_known(policy) {
+            let Some(e) = self.entries.get(&key) else { continue };
+            if is_tombstone(e) && can_gc_tombstone(&e.hlc, now_ms, every_peer_past(e)) {
+                gone.insert(rec, e.hlc.clone());
+            }
+        }
+        let victims: Vec<(String, u64)> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| !e.is_stub() && policy.covers(&e.typ))
+            .filter(|(_, e)| gone.get(&(e.typ.clone(), e.record_id.clone())).is_some_and(|h| e.hlc.cmp_total(h).is_le()))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut report = PruneReport { entries: victims.len(), tombstones: gone.len(), ..PruneReport::default() };
+        self.stub_entries(victims, policy.chunks, &mut report);
+        self.compaction.runs += 1;
+        report
+    }
+
+    /// Per record of `policy`'s types, the key of its latest (by HLC) entry that this log
+    /// serves: not a stub, and within [`OpLog::cursor_for`] of its node and type.
+    fn latest_known(&self, policy: &PrunePolicy) -> HashMap<(String, String), (String, u64)> {
+        let mut contiguous: HashMap<String, u64> = HashMap::new();
+        let mut latest: HashMap<(String, String), (String, u64)> = HashMap::new();
+        for ((n, s), e) in &self.entries {
+            if e.is_stub() || !policy.covers(&e.typ) {
+                continue;
+            }
+            let c = *contiguous.entry(n.clone()).or_insert_with(|| self.contiguous(&e.node_id));
+            let explicit = self.type_cursors.get(&(n.clone(), e.typ.clone())).copied().unwrap_or(0);
+            if *s > c.max(explicit) {
+                continue;
+            }
+            let slot = latest.entry((e.typ.clone(), e.record_id.clone())).or_insert_with(|| (n.clone(), *s));
+            if self.entries.get(slot).is_some_and(|cur| e.hlc.cmp_total(&cur.hlc).is_gt()) {
+                *slot = (n.clone(), *s);
+            }
+        }
+        latest
+    }
+
+    /// Stub `victims`, then (with `chunks`) the chunks only they referenced.
+    fn stub_entries(&mut self, victims: Vec<(String, u64)>, chunks: bool, report: &mut PruneReport) {
+        let mut freed: HashMap<String, HashSet<Vec<u8>>> = HashMap::new();
+        for key in victims {
+            let Some(e) = self.entries.get(&key) else { continue };
+            if e.is_stub() {
+                continue;
+            }
+            if let Some(b) = e.value.as_ref().and_then(|v| v.blob.as_ref()) {
+                let typ = e.typ.clone();
+                freed.entry(typ.clone()).or_default().extend(b.chunk_hashes().map(<[u8]>::to_vec));
+                if let Some(set) = self.blobs.get_mut(&typ) {
+                    set.remove(&key);
+                }
+            }
+            self.replace_with_stub(&key, report);
+        }
+        if chunks {
+            for (typ, hashes) in freed {
+                self.drop_unreferenced_chunks(&typ, hashes, report);
+            }
+        }
+    }
+
+    /// Stub every chunk of `typ` among `hashes` that no remaining value of `typ` references.
+    fn drop_unreferenced_chunks(&mut self, typ: &str, hashes: HashSet<Vec<u8>>, report: &mut PruneReport) {
+        let live: HashSet<Vec<u8>> = self
+            .blobs
+            .get(typ)
+            .into_iter()
+            .flatten()
+            .filter_map(|k| self.entries.get(k))
+            .filter_map(|e| e.value.as_ref()?.blob.as_ref())
+            .flat_map(|b| b.chunk_hashes().map(<[u8]>::to_vec))
+            .collect();
+        let ctyp = chunk_type(typ);
+        for h in hashes {
+            if live.contains(&h) {
+                continue;
+            }
+            let Some(at) = self.chunk_index.remove(&(ctyp.clone(), hex::encode(&h))) else { continue };
+            for key in at {
+                if self.entries.get(&key).is_some_and(|e| !e.is_stub()) {
+                    self.replace_with_stub(&key, report);
+                    report.chunks += 1;
+                }
+            }
+        }
+    }
+
+    fn replace_with_stub(&mut self, key: &(String, u64), report: &mut PruneReport) {
+        let Some(e) = self.entries.get_mut(key) else { return };
+        let stub = e.to_stub();
+        report.bytes += e.op.len() + e.value.as_ref().map_or(0, |v| v.body.len() + v.blob.as_ref().map_or(0, |b| b.chunks.len()));
+        *e = stub;
+        report.stubbed.push((NodeId(key.0.clone()), key.1));
+        self.compaction.stubs += 1;
+        match self.compaction.stubbed_to.iter_mut().find(|(n, _)| n.0 == key.0) {
+            Some((_, s)) => *s = (*s).max(key.1),
+            None => self.compaction.stubbed_to.push((NodeId(key.0.clone()), key.1)),
+        }
+    }
+
     /// Every entry held, by node then seq.
     pub fn iter(&self) -> impl Iterator<Item = &LogEntry> {
         self.entries.values()
@@ -281,7 +491,88 @@ impl OpLog {
     }
 }
 
-// Range with String and u64 is fine; (prefix, u64::MAX) includes seq MAX. Good.
+/// Which record types [`OpLog::prune_superseded`] and [`OpLog::prune_tombstones`] may
+/// prune, and whether their chunks follow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PrunePolicy {
+    /// Record types to prune. Every entry of each must replace the whole record (last
+    /// writer wins by HLC). Chunk companion types are never listed here; see `chunks`.
+    pub types: BTreeSet<String>,
+    /// Also stub chunks (entries of `<typ>#chunks`) that only stubbed values referenced:
+    /// a chunk goes only when no remaining value of the type references it. A chunk no
+    /// pruned value referenced (its value may not have arrived yet) is kept. On by default.
+    pub chunks: bool,
+}
+
+impl PrunePolicy {
+    /// Prune `types`, chunks included.
+    pub fn new<I, S>(types: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self { types: types.into_iter().map(Into::into).collect(), chunks: true }
+    }
+
+    /// Leave every chunk in place.
+    pub fn keep_chunks(mut self) -> Self {
+        self.chunks = false;
+        self
+    }
+
+    fn covers(&self, typ: &str) -> bool {
+        !is_chunk_type(typ) && self.types.contains(typ)
+    }
+}
+
+/// What one pruning run turned into stubs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PruneReport {
+    /// Every entry stubbed, record entries first, so the application can rewrite what it
+    /// persisted for them (or the segments holding them).
+    pub stubbed: Vec<(NodeId, u64)>,
+    /// Record entries stubbed (superseded ones, or a dropped tombstone and what it deleted).
+    pub entries: usize,
+    /// Chunk entries stubbed.
+    pub chunks: usize,
+    /// Records whose tombstone was dropped ([`OpLog::prune_tombstones`]).
+    pub tombstones: usize,
+    /// Payload bytes dropped: the stubbed entries' `op`s, inline values and chunk lists.
+    pub bytes: usize,
+}
+
+impl PruneReport {
+    pub fn is_empty(&self) -> bool {
+        self.stubbed.is_empty()
+    }
+}
+
+/// The compaction watermark ([`OpLog::compaction`]): serializable, for an application to
+/// persist with its log and restore with [`OpLog::set_compaction`]. A persisted range of
+/// a node's seqs entirely above [`Compaction::stubbed_to`] holds no stub, so it never
+/// needs rewriting for pruning done so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Compaction {
+    /// Per node, the highest seq turned into a stub.
+    #[serde(default)]
+    pub stubbed_to: Vec<(NodeId, u64)>,
+    /// Stubs made, over every run.
+    #[serde(default)]
+    pub stubs: u64,
+    /// Pruning runs.
+    #[serde(default)]
+    pub runs: u64,
+}
+
+impl Compaction {
+    /// The highest seq of `node` turned into a stub (0: none).
+    pub fn stubbed_to(&self, node: &NodeId) -> u64 {
+        self.stubbed_to.iter().find(|(n, _)| n == node).map_or(0, |(_, s)| *s)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -382,5 +673,187 @@ mod tests {
         let empty = log.page(&n("a"), 5, 10);
         assert!(empty.ops.is_empty());
         assert_eq!(empty.to_seq, 5);
+    }
+
+    fn notes() -> PrunePolicy {
+        PrunePolicy::new(["notes"])
+    }
+
+    fn remote(node: &str, seq: u64, ms: u64, typ: &str, rid: &str, op: &[u8]) -> LogEntry {
+        LogEntry { node_id: n(node), seq, hlc: h(ms, node), typ: typ.into(), record_id: rid.into(), op: op.to_vec(), value: None }
+    }
+
+    /// A chunked value of `notes` made of `parts`: the manifest, then its chunk entries.
+    fn chunked(log: &mut OpLog, node: &str, ms: u64, rid: &str, parts: &[&[u8]]) -> u64 {
+        let whole: Vec<u8> = parts.concat();
+        let (blob, chunks) = crate::record::split(&whole, parts[0].len());
+        for (hash, bytes) in chunks {
+            if !log.has_own_chunk(&n(node), &chunk_type("notes"), &hash) {
+                log.append(n(node), h(ms, node), chunk_type("notes"), hex::encode(hash), bytes.to_vec());
+            }
+        }
+        let v = Value { v: crate::record::VALUE_VERSION, seal: None, body: Vec::new(), blob: Some(blob) };
+        log.append_value(n(node), h(ms, node), "notes", rid, Vec::new(), v).seq
+    }
+
+    #[test]
+    fn superseded_entries_become_stubs_and_seqs_stay_contiguous() {
+        let mut log = OpLog::new();
+        log.append(n("a"), h(1, "a"), "notes", "r1", b"v1".to_vec());
+        log.append(n("a"), h(2, "a"), "notes", "r2", b"only".to_vec());
+        log.append(n("a"), h(3, "a"), "notes", "r1", b"v2".to_vec());
+        log.append(n("a"), h(4, "a"), "other", "r1", b"untouched".to_vec());
+        log.append(n("a"), h(5, "a"), "other", "r1", b"untouched too".to_vec());
+        // b's later write of r1 supersedes a's v2 once b's stream is known here.
+        log.integrate(&Page { node_id: n("b"), from_seq: 1, to_seq: 1, ops: vec![remote("b", 1, 9, "notes", "r1", b"v3")] });
+        log.set_cursor_for(&n("b"), "notes", 1);
+        let r = log.prune_superseded(&notes());
+        assert_eq!(r.stubbed, vec![(n("a"), 1), (n("a"), 3)]);
+        assert_eq!((r.entries, r.chunks, r.tombstones), (2, 0, 0));
+        assert_eq!(r.bytes, 4, "v1 and v2");
+        assert!(log.get(&n("a"), 1).unwrap().is_stub());
+        assert!(log.get(&n("a"), 1).unwrap().op.is_empty());
+        assert_eq!(log.get(&n("a"), 2).unwrap().op, b"only");
+        assert_eq!(log.get(&n("b"), 1).unwrap().op, b"v3");
+        assert!(!log.get(&n("a"), 4).unwrap().is_stub(), "types outside the policy stay");
+        assert_eq!(log.contiguous(&n("a")), 5);
+        assert_eq!(log.len(), 6);
+        assert_eq!(log.compaction().stubbed_to(&n("a")), 3);
+        assert_eq!((log.compaction().stubs, log.compaction().runs), (2, 1));
+        // A second run finds nothing more.
+        assert!(log.prune_superseded(&notes()).is_empty());
+    }
+
+    #[test]
+    fn only_a_servable_entry_supersedes() {
+        let mut log = OpLog::new();
+        log.append(n("a"), h(1, "a"), "notes", "r1", b"v1".to_vec());
+        // b's seq 2 is held, but b's seq 1 is not and no cursor covers it.
+        log.integrate(&Page { node_id: n("b"), from_seq: 2, to_seq: 2, ops: vec![remote("b", 2, 9, "notes", "r1", b"v2")] });
+        assert!(log.prune_superseded(&notes()).is_empty());
+        log.set_cursor_for(&n("b"), "notes", 2);
+        assert_eq!(log.prune_superseded(&notes()).stubbed, vec![(n("a"), 1)]);
+    }
+
+    #[test]
+    fn pages_walk_past_stubs_without_sending_them() {
+        let mut log = OpLog::new();
+        log.append(n("a"), h(1, "a"), "notes", "r1", b"v1".to_vec());
+        log.append(n("a"), h(2, "a"), "notes", "r2", b"x".to_vec());
+        log.append(n("a"), h(3, "a"), "notes", "r1", b"v2".to_vec());
+        log.append(n("a"), h(4, "a"), "notes", "r2", b"y".to_vec());
+        log.prune_superseded(&notes());
+        let known = log.cursor_for(&n("a"), "notes");
+        let p = log.page_of_type(&n("a"), "notes", 0, known, 10);
+        assert_eq!(p.ops.iter().map(|e| e.seq).collect::<Vec<_>>(), [3, 4]);
+        assert_eq!((p.from_seq, p.to_seq), (3, 4));
+        let p = log.page(&n("a"), 0, 1);
+        assert_eq!(p.ops.iter().map(|e| e.seq).collect::<Vec<_>>(), [3]);
+        assert_eq!(p.to_seq, 3);
+        // Only stubs left after the cursor: nothing sent, the cursor still moves.
+        log.append(n("a"), h(5, "a"), "notes", "r2", b"z".to_vec());
+        log.prune_superseded(&notes());
+        let p = log.page(&n("a"), 3, 10);
+        assert_eq!(p.ops.iter().map(|e| e.seq).collect::<Vec<_>>(), [5]);
+        let p = log.page(&n("a"), 0, 10);
+        assert!(p.ops.iter().all(|e| !e.is_stub()));
+        assert_eq!(p.to_seq, 5);
+        let mut log2 = OpLog::new();
+        log2.append(n("a"), h(1, "a"), "notes", "r1", b"v1".to_vec());
+        log2.append(n("a"), h(2, "a"), "notes", "r1", b"v2".to_vec());
+        log2.append(n("a"), h(3, "a"), "notes", "r1", b"v3".to_vec());
+        log2.prune_superseded(&notes());
+        let p = log2.page_of_type(&n("a"), "notes", 0, 2, 10);
+        assert!(p.ops.is_empty());
+        assert_eq!(p.to_seq, 2, "a puller moves past stubs it is never sent");
+        let p = log2.page(&n("a"), 0, 10);
+        assert_eq!((p.from_seq, p.to_seq, p.ops.len()), (3, 3, 1));
+    }
+
+    #[test]
+    fn chunks_go_only_when_no_remaining_value_references_them() {
+        let mut log = OpLog::new();
+        let (c1, c2, c3): (&[u8], &[u8], &[u8]) = (b"aaaa", b"bbbb", b"cccc");
+        chunked(&mut log, "a", 1, "r1", &[c1, c2]);
+        chunked(&mut log, "a", 2, "r1", &[c2, c3]);
+        // A chunk whose value has not arrived (no manifest references it) is kept.
+        log.append(n("a"), h(3, "a"), chunk_type("notes"), hex::encode(blake3::hash(b"dddd").as_bytes()), b"dddd".to_vec());
+        let r = log.prune_superseded(&notes());
+        assert_eq!((r.entries, r.chunks), (1, 1));
+        let ctyp = chunk_type("notes");
+        assert!(log.chunk(&ctyp, blake3::hash(c1).as_bytes()).is_none());
+        assert!(log.chunk(&ctyp, blake3::hash(c2).as_bytes()).is_some());
+        assert!(log.chunk(&ctyp, blake3::hash(c3).as_bytes()).is_some());
+        assert!(log.chunk(&ctyp, blake3::hash(b"dddd").as_bytes()).is_some());
+        assert!(!log.has_own_chunk(&n("a"), &ctyp, blake3::hash(c1).as_bytes()), "a rewrite writes a stubbed chunk again");
+        let live = log.iter().find(|e| e.typ == "notes" && !e.is_stub()).unwrap();
+        let blob = live.value.as_ref().unwrap().blob.clone().unwrap();
+        assert_eq!(crate::record::assemble(&log, "notes", &blob).unwrap().ready().unwrap().as_slice(), b"bbbbcccc");
+        assert!(log.pending_blobs("notes").is_empty());
+        // With chunks kept, the superseded value's chunk stays.
+        let mut keep = OpLog::new();
+        chunked(&mut keep, "a", 1, "r1", &[c1, c2]);
+        chunked(&mut keep, "a", 2, "r1", &[c2, c3]);
+        let r = keep.prune_superseded(&notes().keep_chunks());
+        assert_eq!((r.entries, r.chunks), (1, 0));
+        assert!(keep.chunk(&ctyp, blake3::hash(c1).as_bytes()).is_some());
+    }
+
+    #[test]
+    fn a_chunk_another_live_value_references_stays() {
+        let mut log = OpLog::new();
+        let (c1, c2): (&[u8], &[u8]) = (b"aaaa", b"bbbb");
+        chunked(&mut log, "a", 1, "r1", &[c1, c2]);
+        chunked(&mut log, "a", 2, "r2", &[c1, c1]);
+        log.append(n("a"), h(3, "a"), "notes", "r1", b"small now".to_vec());
+        let r = log.prune_superseded(&notes());
+        assert_eq!((r.entries, r.chunks), (1, 1), "c2 goes, c1 is still r2's");
+        let ctyp = chunk_type("notes");
+        assert!(log.chunk(&ctyp, blake3::hash(c1).as_bytes()).is_some());
+        assert!(log.chunk(&ctyp, blake3::hash(c2).as_bytes()).is_none());
+    }
+
+    #[test]
+    fn tombstones_go_after_ninety_days_once_every_peer_is_past() {
+        let day = 24 * 60 * 60 * 1000;
+        let mk = || {
+            let mut log = OpLog::new();
+            log.append(n("a"), h(1, "a"), "notes", "r1", b"v1".to_vec());
+            log.append(n("a"), h(2, "a"), "notes", "r1", b"del".to_vec());
+            log.append(n("a"), h(3, "a"), "notes", "r2", b"kept".to_vec());
+            log
+        };
+        let tomb = |e: &LogEntry| e.op == b"del";
+        let mut log = mk();
+        assert!(log.prune_tombstones(&notes(), 2 + 89 * day, tomb, |_| true).is_empty(), "too young");
+        assert!(log.prune_tombstones(&notes(), 2 + 90 * day, tomb, |_| false).is_empty(), "a peer is behind");
+        let r = log.prune_tombstones(&notes(), 2 + 90 * day, tomb, |_| true);
+        assert_eq!((r.entries, r.tombstones), (2, 1));
+        assert_eq!(r.stubbed, vec![(n("a"), 1), (n("a"), 2)]);
+        assert!(!log.get(&n("a"), 3).unwrap().is_stub());
+        assert_eq!(log.contiguous(&n("a")), 3);
+    }
+
+    #[test]
+    fn stubs_and_the_watermark_round_trip_through_persistence() {
+        let mut log = OpLog::new();
+        log.append(n("a"), h(1, "a"), "notes", "r1", b"v1".to_vec());
+        log.append(n("a"), h(2, "a"), "notes", "r1", b"v2".to_vec());
+        log.prune_superseded(&notes());
+        let entries: Vec<LogEntry> = log.iter().cloned().collect();
+        let json = serde_json::to_vec(&entries).unwrap();
+        let cbor = crate::protocol::encode(&entries).unwrap();
+        let mark = serde_json::to_vec(log.compaction()).unwrap();
+        for back in [serde_json::from_slice::<Vec<LogEntry>>(&json).unwrap(), crate::protocol::decode::<Vec<LogEntry>>(&cbor).unwrap()] {
+            let mut restored = OpLog::new();
+            restored.integrate(&Page { node_id: n("a"), from_seq: 1, to_seq: 2, ops: back });
+            restored.set_compaction(serde_json::from_slice(&mark).unwrap());
+            assert!(restored.get(&n("a"), 1).unwrap().is_stub());
+            assert!(!restored.get(&n("a"), 2).unwrap().is_stub());
+            assert_eq!(restored.contiguous(&n("a")), 2);
+            assert_eq!(restored.compaction(), log.compaction());
+            assert!(restored.prune_superseded(&notes()).is_empty());
+        }
+        assert!(serde_json::from_slice::<Compaction>(b"{}").unwrap() == Compaction::default());
     }
 }
