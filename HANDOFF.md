@@ -2,6 +2,24 @@
 
 Running log for [weirdnet-sync](https://github.com/WeirdBrains/weirdnet-sync), newest first. Shared rules: the collective `AGENTS.md` of [Weird Brains](https://weirdbrains.com) projects.
 
+## 2026-12-06: log pruning with stubs (for 0.8.7)
+
+What changed: [`7e5212f`](https://github.com/WeirdBrains/weirdnet-sync/commit/7e5212fccc01f405526a0141e5f09810ee930869) (code and tests), plus this commit (README, CHANGELOG, crate description). Asked for by Ymir, whose op log keeps every old copy of large chunked voices.
+
+- `OpLog::prune_superseded(&PrunePolicy)` turns each entry of the listed types that a later servable entry of the same record supersedes (by HLC, across nodes) into a stub: node, seq, HLC, type and record id stay, `op` and the value go (`LogEntry::is_stub`, `LogEntry::to_stub`, value format `STUB_VERSION`). Seqs stay contiguous, so cursors and `contiguous()` don't move.
+- Chunks (on by default, `PrunePolicy::keep_chunks` turns them off): a chunk goes only when a stubbed value referenced it and no remaining value of the type does; chunks no held value references are kept.
+- `OpLog::prune_tombstones(&policy, now_ms, is_tombstone, every_peer_past)` stubs a record's delete and everything before it once `can_gc_tombstone` allows it.
+- `PruneReport` lists every stubbed `(node, seq)` with counts; `OpLog::compaction()` / `set_compaction()` is a serializable `Compaction` watermark.
+- Stubs never go on the wire: `page_of_type` and `page` walk past them and `to_seq` covers them. `latest_entries` skips them, `read` refuses them. No wire change, no API break.
+
+Checks run: `scripts/weirdnet_release.py validate`; `cargo fmt --check`; `cargo clippy --locked --all-targets` (default and `--all-features`) with `-D warnings`; `cargo test --locked` default, `--all-features` and `--no-default-features` (119 tests: the 111 before, 7 new unit tests in `log.rs` and `tests/compat_pruned.rs`); `cargo doc --no-deps` with `-D warnings`; `cargo package`; `cargo semver-checks --all-features` against 0.8.6 (202 checks pass, no semver update required). Interop: `tests/compat_pruned.rs` has published 0.8.2 devices (one holding a value before it was pruned, one fresh) and a fresh device of this version pull a pruned log over the in-memory transport: every current value arrives, no stub arrives, both the type and chunk cursors reach the pruner's last seq, a second pass applies nothing, and a stub decoded by an older device fails to read. The same test was run against the published 0.8.6 from a separate test crate, since Cargo allows one 0.8.x registry dev-dependency here and 0.8.2 holds it; it passed.
+
+Not tested: a real network; Ymir on it (it adopts 0.8.7 with its own log segments).
+
+What's left: release 0.8.7 and update the site.
+
+Next: release with the shared script (`--patch`) once CI is green on Linux, macOS and Windows.
+
 ## 2026-12-01: released v0.8.6
 
 What changed: [`a1273c2`](https://github.com/WeirdBrains/weirdnet-sync/commit/a1273c2ff8e81adf644c143a9863fd98254be9dc) (`release: v0.8.6`, tag [`v0.8.6`](https://github.com/WeirdBrains/weirdnet-sync/releases/tag/v0.8.6)), published as [weirdnet-sync 0.8.6](https://crates.io/crates/weirdnet-sync/0.8.6) ([docs.rs](https://docs.rs/weirdnet-sync/0.8.6)) with the shared release script (`--patch`).

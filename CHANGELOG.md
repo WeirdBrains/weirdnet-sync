@@ -6,6 +6,15 @@ All notable changes to weirdnet-sync are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Log pruning: `OpLog::prune_superseded` turns superseded entries of the types a `PrunePolicy` lists into stubs that keep their place in the log, and drops chunks no remaining value references; `OpLog::prune_tombstones` drops deletes every peer has applied after 90 days. Stubs never go on the wire, so older peers keep syncing unchanged.
+- `PruneReport` lists what each run stubbed, and `OpLog::compaction` is a serializable watermark to persist with the log.
+
+### Changed
+
+- `OpLog::page` walks past stubs and its `to_seq` may be past the last op returned; `SyncState::latest_entries` skips stubs and `SyncState::read` refuses them.
+
 ## [0.8.6] - 2026-12-01
 
 ### Fixed
