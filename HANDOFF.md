@@ -2,6 +2,16 @@
 
 Running log for [weirdnet-sync](https://github.com/WeirdBrains/weirdnet-sync), newest first. Shared rules: the collective `AGENTS.md` of [Weird Brains](https://weirdbrains.com) projects.
 
+## 2026-12-06: released v0.8.7
+
+What changed: [`3a43752`](https://github.com/WeirdBrains/weirdnet-sync/commit/3a437523cdf1f3c9d277f5856d0abe81c5362777) (`release: v0.8.7`, tag [`v0.8.7`](https://github.com/WeirdBrains/weirdnet-sync/releases/tag/v0.8.7)), published as [weirdnet-sync 0.8.7](https://crates.io/crates/weirdnet-sync/0.8.7) ([docs.rs](https://docs.rs/weirdnet-sync/0.8.7)) with the shared release script (`--patch`).
+
+Checks run: CI green on Linux, macOS and Windows for the change ([run 47677660612](https://github.com/WeirdBrains/weirdnet-sync/actions/runs/47677660612)) and the release commit ([run 47679179413](https://github.com/WeirdBrains/weirdnet-sync/actions/runs/47679179413)); the release script's checks; `cargo semver-checks` against 0.8.6 (no semver update required). docs.rs built 0.8.7. The site ([net.weirdbrains.com](https://net.weirdbrains.com/crates/sync)) shows 0.8.7 with a "Pruning the log (0.8.7)" guide section.
+
+Not tested: see the entry below.
+
+Next: Ymir (caret `0.8.5`) and crates on `"0.8"` pick 0.8.7 up with `cargo update`; Cortex (`=0.8.6`) and Morph (`=0.8.5`) need their pins moved to use pruning.
+
 ## 2026-12-06: log pruning with stubs (for 0.8.7)
 
 What changed: [`7e5212f`](https://github.com/WeirdBrains/weirdnet-sync/commit/7e5212fccc01f405526a0141e5f09810ee930869) (code and tests), plus this commit (README, CHANGELOG, crate description). Asked for by Ymir, whose op log keeps every old copy of large chunked voices.
