@@ -6,6 +6,8 @@ All notable changes to weirdnet-sync are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.7] - 2026-12-06
+
 ### Added
 
 - Log pruning: `OpLog::prune_superseded` turns superseded entries of the types a `PrunePolicy` lists into stubs that keep their place in the log, and drops chunks no remaining value references; `OpLog::prune_tombstones` drops deletes every peer has applied after 90 days. Stubs never go on the wire, so older peers keep syncing unchanged.
@@ -205,7 +207,8 @@ Releases as 0.7.0 (breaking: `SyncState::seed` is an `Option`, `Roster` and `Key
 
 - HLC, op log, LWW registers, OR-sets, tombstone GC, SyncKey page sealing, roster / self-cert / revocation, and the `weirdnet-sync/v1` protocol over `weirdnet-net` 0.6.0.
 
-[Unreleased]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.6...HEAD
+[Unreleased]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.7...HEAD
+[0.8.7]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.4...v0.8.5
 [0.8.4]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.3...v0.8.4
