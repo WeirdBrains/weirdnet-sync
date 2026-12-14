@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use weirdnet_net::user::{self, NodeCert};
 use weirdnet_net::{Keypair, Multiaddr, WEIRDNET};
+use weirdnet_net_08 as net08;
 use weirdnet_sync as new;
 use weirdnet_sync_07 as old;
 
@@ -21,6 +22,11 @@ fn peer(k: &Keypair) -> String {
 
 fn cert(user: &Keypair, k: &Keypair, label: &str) -> NodeCert {
     WEIRDNET.certify(user, &user::user_id(&user.public()), &peer(k), label, 1).unwrap()
+}
+
+/// A certificate as the 0.8 network crate's type, which the older sync versions use.
+fn old_cert(c: &NodeCert) -> net08::user::NodeCert {
+    serde_json::from_value(serde_json::to_value(c).unwrap()).unwrap()
 }
 
 fn addrs(r: Vec<String>) -> Vec<Multiaddr> {
@@ -46,13 +52,13 @@ fn sealed_records_cross_between_0_7_1_and_this_version() {
     let u = user();
     let (ka, kb) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
     let (ca, cb) = (cert(&u, &ka, "old"), cert(&u, &kb, "new"));
-    let mut a = old::SyncState::new(SEED.to_vec(), u.public(), ca.clone(), Some(&ka), vec![CONTEXT.into()]).unwrap();
+    let mut a = old::SyncState::new(SEED.to_vec(), u.public(), old_cert(&ca), Some(&ka), vec![CONTEXT.into()]).unwrap();
     let mut b = new::SyncState::new(SEED.to_vec(), u.public(), cb.clone(), Some(&kb), vec![CONTEXT.into()]).unwrap();
     a.auto_first_rotation = false;
     b.auto_first_rotation = false;
     a.configure(CONTEXT, old::RecordOptions { sealed: true, ..Default::default() }).unwrap();
     b.configure(CONTEXT, new::RecordOptions { sealed: true, ..Default::default() }).unwrap();
-    a.approve(cb, 2).unwrap();
+    a.approve(old_cert(&cb), 2).unwrap();
     b.approve(ca, 2).unwrap();
     a.publish_device_key(3).unwrap();
     b.publish_device_key(3).unwrap();

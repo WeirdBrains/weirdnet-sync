@@ -6,6 +6,10 @@ All notable changes to weirdnet-sync are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Moves to weirdnet-net 0.9 (from 0.8). The weirdnet-net types in this crate's API are the 0.9 ones, so code that also depends on weirdnet-net needs 0.9 as well.
+
 ## [0.8.7] - 2026-12-06
 
 ### Added

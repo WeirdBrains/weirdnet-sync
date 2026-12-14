@@ -2,6 +2,13 @@
 
 Running log for [weirdnet-sync](https://github.com/WeirdBrains/weirdnet-sync), newest first. Shared rules: the collective `AGENTS.md` of [Weird Brains](https://weirdbrains.com) projects.
 
+## 2026-12-14: weirdnet-net 0.9 (release 0.9.0)
+
+- What changed: weirdnet-net requirement 0.8 → 0.9.0. The interop tests with weirdnet-sync 0.7.1 and 0.8.2 (`tests/compat_07.rs`, `tests/compat_pruned.rs`, `tests/multi_type.rs`) now use weirdnet-net 0.8 (dev-dependency `weirdnet-net-08`) for those versions' nodes and certificates; no library code changes. Commit: the one that adds this entry.
+- Checks run: `cargo fmt --check`, `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --locked --all-features` and `cargo test --locked`, against the published weirdnet-net 0.9.0.
+- Not tested: live networks and devices.
+- What's left and next: release v0.9.0 with the release tool from this commit once CI is green, then update the version on the Weirdnet site.
+
 ## 2026-12-06: released v0.8.7
 
 What changed: [`3a43752`](https://github.com/WeirdBrains/weirdnet-sync/commit/3a437523cdf1f3c9d277f5856d0abe81c5362777) (`release: v0.8.7`, tag [`v0.8.7`](https://github.com/WeirdBrains/weirdnet-sync/releases/tag/v0.8.7)), published as [weirdnet-sync 0.8.7](https://crates.io/crates/weirdnet-sync/0.8.7) ([docs.rs](https://docs.rs/weirdnet-sync/0.8.7)) with the shared release script (`--patch`).

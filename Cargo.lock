@@ -3987,6 +3987,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "weirdnet-net"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93b8f379eaf0d8a852bbf2e2f3caed3e05829787e23e55cda48e55d8fa9e8433"
+dependencies = [
+ "base64",
+ "blake3",
+ "cbor4ii",
+ "chacha20poly1305",
+ "futures",
+ "hex",
+ "hickory-resolver",
+ "jni-sys",
+ "libp2p",
+ "ndk-context",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+ "weirdnet-keys",
+ "zeroize",
+]
+
+[[package]]
 name = "weirdnet-sync"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4000,26 +4029,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "weirdnet-keys",
- "weirdnet-net",
- "zeroize",
-]
-
-[[package]]
-name = "weirdnet-sync"
-version = "0.8.7"
-dependencies = [
- "blake3",
- "cbor4ii",
- "getrandom 0.3.4",
- "hex",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "weirdnet-keys",
- "weirdnet-net",
- "weirdnet-sync 0.7.1",
- "weirdnet-sync 0.8.2 (registry+https://github.com/rust-lang/crates.io-index)",
+ "weirdnet-net 0.8.0",
  "zeroize",
 ]
 
@@ -4037,7 +4047,27 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "weirdnet-keys",
- "weirdnet-net",
+ "weirdnet-net 0.8.0",
+ "zeroize",
+]
+
+[[package]]
+name = "weirdnet-sync"
+version = "0.8.7"
+dependencies = [
+ "blake3",
+ "cbor4ii",
+ "getrandom 0.3.4",
+ "hex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "weirdnet-keys",
+ "weirdnet-net 0.8.0",
+ "weirdnet-net 0.9.0",
+ "weirdnet-sync 0.7.1",
+ "weirdnet-sync 0.8.2",
  "zeroize",
 ]
 

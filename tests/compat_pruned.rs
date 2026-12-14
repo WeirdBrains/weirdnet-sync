@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use weirdnet_net::user::{self, NodeCert};
 use weirdnet_net::{Keypair, Multiaddr, WEIRDNET};
+use weirdnet_net_08 as net08;
 use weirdnet_sync as new;
 use weirdnet_sync_082 as old;
 
@@ -24,6 +25,11 @@ fn peer(k: &Keypair) -> String {
 
 fn cert(user: &Keypair, k: &Keypair, label: &str) -> NodeCert {
     WEIRDNET.certify(user, &user::user_id(&user.public()), &peer(k), label, 1).unwrap()
+}
+
+/// A certificate as the 0.8 network crate's type, which the older sync version uses.
+fn old_cert(c: &NodeCert) -> net08::user::NodeCert {
+    serde_json::from_value(serde_json::to_value(c).unwrap()).unwrap()
 }
 
 fn addrs(r: Vec<String>) -> Vec<Multiaddr> {
@@ -69,10 +75,10 @@ fn an_older_device_pulls_a_pruned_log_without_stubs_or_stalls() {
     }
     a.publish_device_key(3).unwrap();
     let old_dev = |k: &Keypair, c: &NodeCert| {
-        let mut s = old::SyncState::new(SEED.to_vec(), u.public(), c.clone(), Some(k), vec![NOTES.into()]).unwrap();
+        let mut s = old::SyncState::new(SEED.to_vec(), u.public(), old_cert(c), Some(k), vec![NOTES.into()]).unwrap();
         s.auto_first_rotation = false;
         s.configure(NOTES, small_chunks_old()).unwrap();
-        s.approve(ca.clone(), 2).unwrap();
+        s.approve(old_cert(&ca), 2).unwrap();
         s.publish_device_key(3).unwrap();
         Arc::new(Mutex::new(s))
     };
@@ -91,7 +97,7 @@ fn an_older_device_pulls_a_pruned_log_without_stubs_or_stalls() {
     let nc = old::start_node(kc.clone(), old::node_config(true), c.clone()).unwrap();
     let nd = new::start_node(kd.clone(), new::node_config(true), d.clone()).unwrap();
     let aa = addrs(na.reachable_addrs());
-    let pull_old = |st: &Mutex<old::SyncState>, n: &weirdnet_net::Node<Vec<u8>, Vec<u8>>| {
+    let pull_old = |st: &Mutex<old::SyncState>, n: &net08::Node<Vec<u8>, Vec<u8>>| {
         let mut last = None;
         for _ in 0..10 {
             let o = old::pull_from_shared(st, n, na.peer_id(), &aa, NOTES);

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use weirdnet_net::user::{self, NodeCert};
 use weirdnet_net::{Handler, Keypair, Multiaddr, Node, PeerId, WEIRDNET};
+use weirdnet_net_08 as net08;
 use weirdnet_sync::{
     Envelope, LinkBundle, LogEntry, Message, Pull, RecordOptions, SYNC_PROFILE, SyncError, SyncHandler, SyncState, decode, node_config, pull_from,
     pull_types, pull_types_shared,
@@ -45,6 +46,15 @@ fn sealed() -> RecordOptions {
 
 fn addrs(n: &N) -> Vec<Multiaddr> {
     n.reachable_addrs().into_iter().map(|s| s.parse().unwrap()).collect()
+}
+
+fn addrs08(n: &net08::Node<Vec<u8>, Vec<u8>>) -> Vec<Multiaddr> {
+    n.reachable_addrs().into_iter().map(|s| s.parse().unwrap()).collect()
+}
+
+/// A certificate as the 0.8 network crate's type, which the older sync versions use.
+fn old_cert(c: &NodeCert) -> net08::user::NodeCert {
+    serde_json::from_value(serde_json::to_value(c).unwrap()).unwrap()
 }
 
 /// What a responder was asked, as `kind:envelope-type`, opened with its own keys.
@@ -88,7 +98,7 @@ struct Counting082 {
     hellos: Arc<Mutex<usize>>,
 }
 
-impl Handler<Vec<u8>, Vec<u8>> for Counting082 {
+impl net08::Handler<Vec<u8>, Vec<u8>> for Counting082 {
     fn request(&self, from: &PeerId, req: Vec<u8>) -> Vec<u8> {
         if let Ok(env) = old082::decode::<old082::Envelope>(&req)
             && let Ok(old082::Message::Hello(_)) = self.inner.state.lock().unwrap().open_envelope(&env, &from.to_string())
@@ -333,14 +343,14 @@ fn several_types_in_one_session_from_a_0_8_2_peer() {
     let u = user();
     let (ka, kb) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
     let (ca, cb) = (cert(&u, &ka, "old", 1), cert(&u, &kb, "new", 1));
-    let mut a = old082::SyncState::new(SEED.to_vec(), u.public(), ca.clone(), Some(&ka), strs(&ALL)).unwrap();
+    let mut a = old082::SyncState::new(SEED.to_vec(), u.public(), old_cert(&ca), Some(&ka), strs(&ALL)).unwrap();
     let mut b = SyncState::new(SEED.to_vec(), u.public(), cb.clone(), Some(&kb), strs(&ALL)).unwrap();
     a.auto_first_rotation = false;
     b.auto_first_rotation = false;
     a.configure(CONTEXT, old082::RecordOptions { sealed: true, ..Default::default() }).unwrap();
     b.configure(CONTEXT, sealed()).unwrap();
     a.roster.chain.merge(&old082::decode(&weirdnet_sync::encode(&b.roster.chain.shared()).unwrap()).unwrap());
-    a.approve(cb, 2).unwrap();
+    a.approve(old_cert(&cb), 2).unwrap();
     b.approve(ca, 2).unwrap();
     a.rotate(3).unwrap();
     a.write(10, POOL, "node-1", b"pool").unwrap();
@@ -349,10 +359,10 @@ fn several_types_in_one_session_from_a_0_8_2_peer() {
     let a = Arc::new(Mutex::new(a));
     let hellos = Arc::new(Mutex::new(0));
     let h = Counting082 { inner: old082::SyncHandler { state: a.clone() }, hellos: hellos.clone() };
-    let na = Node::start(&old082::SYNC_PROFILE, ka.clone(), old082::node_config(true), Arc::new(h)).unwrap();
+    let na = net08::Node::start(&old082::SYNC_PROFILE, ka.clone(), old082::node_config(true), Arc::new(h)).unwrap();
     let b = Arc::new(Mutex::new(b));
     let nb = weirdnet_sync::start_node(kb.clone(), node_config(true), b.clone()).unwrap();
-    let aa = addrs(&na);
+    let aa = addrs08(&na);
     let end = Instant::now() + Duration::from_secs(10);
     let out = loop {
         let out = pull_types_shared(&b, &nb, na.peer_id(), &aa, &ALL);
@@ -382,13 +392,13 @@ fn several_types_in_one_session_from_a_0_7_1_peer() {
     let u = user();
     let (ka, kb) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
     let (ca, cb) = (cert(&u, &ka, "old", 1), cert(&u, &kb, "new", 1));
-    let mut a = old07::SyncState::new(SEED.to_vec(), u.public(), ca.clone(), Some(&ka), strs(&ALL)).unwrap();
+    let mut a = old07::SyncState::new(SEED.to_vec(), u.public(), old_cert(&ca), Some(&ka), strs(&ALL)).unwrap();
     let mut b = SyncState::new(SEED.to_vec(), u.public(), cb.clone(), Some(&kb), strs(&ALL)).unwrap();
     a.auto_first_rotation = false;
     b.auto_first_rotation = false;
     a.configure(CONTEXT, old07::RecordOptions { sealed: true, ..Default::default() }).unwrap();
     b.configure(CONTEXT, sealed()).unwrap();
-    a.approve(cb, 2).unwrap();
+    a.approve(old_cert(&cb), 2).unwrap();
     b.approve(ca, 2).unwrap();
     a.publish_device_key(3).unwrap();
     b.publish_device_key(3).unwrap();
@@ -399,7 +409,7 @@ fn several_types_in_one_session_from_a_0_7_1_peer() {
     let (a, b) = (Arc::new(Mutex::new(a)), Arc::new(Mutex::new(b)));
     let na = old07::start_node(ka.clone(), old07::node_config(true), a.clone()).unwrap();
     let nb = weirdnet_sync::start_node(kb.clone(), node_config(true), b.clone()).unwrap();
-    let (aa, ab) = (addrs(&na), addrs(&nb));
+    let (aa, ab) = (addrs08(&na), addrs(&nb));
     let end = Instant::now() + Duration::from_secs(10);
     let out = loop {
         let out = pull_types_shared(&b, &nb, na.peer_id(), &aa, &ALL);
