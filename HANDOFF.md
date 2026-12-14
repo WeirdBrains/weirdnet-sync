@@ -2,6 +2,13 @@
 
 Running log for [weirdnet-sync](https://github.com/WeirdBrains/weirdnet-sync), newest first. Shared rules: the collective `AGENTS.md` of [Weird Brains](https://weirdbrains.com) projects.
 
+## 2026-12-14: v0.9.0 released
+
+- What changed: released v0.9.0 with the release tool from [37ca618](https://github.com/WeirdBrains/weirdnet-sync/commit/37ca618a1bdea1b1ee4ea4daa784555a628fbb53): release commit [740943b](https://github.com/WeirdBrains/weirdnet-sync/commit/740943b91dbb878c3bf7582fcf9a958d1de7ffd4), tag [v0.9.0](https://github.com/WeirdBrains/weirdnet-sync/releases/tag/v0.9.0), on [crates.io](https://crates.io/crates/weirdnet-sync/0.9.0) and [docs.rs](https://docs.rs/weirdnet-sync/0.9.0).
+- Checks run: the release tool checks before the commit; CI on the release commit passed (CI run 49358532062).
+- Not tested: live networks and devices.
+- What's left and next: nothing for this release; the Weirdnet site lists v0.9.0.
+
 ## 2026-12-14: weirdnet-net 0.9 (release 0.9.0)
 
 - What changed: weirdnet-net requirement 0.8 → 0.9.0. The interop tests with weirdnet-sync 0.7.1 and 0.8.2 (`tests/compat_07.rs`, `tests/compat_pruned.rs`, `tests/multi_type.rs`) now use weirdnet-net 0.8 (dev-dependency `weirdnet-net-08`) for those versions' nodes and certificates; no library code changes. Commit: the one that adds this entry.
