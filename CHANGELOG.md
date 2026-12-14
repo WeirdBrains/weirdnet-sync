@@ -6,6 +6,8 @@ All notable changes to weirdnet-sync are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-14
+
 ### Changed
 
 - Moves to weirdnet-net 0.9 (from 0.8). The weirdnet-net types in this crate's API are the 0.9 ones, so code that also depends on weirdnet-net needs 0.9 as well.
@@ -211,7 +213,8 @@ Releases as 0.7.0 (breaking: `SyncState::seed` is an `Option`, `Roster` and `Key
 
 - HLC, op log, LWW registers, OR-sets, tombstone GC, SyncKey page sealing, roster / self-cert / revocation, and the `weirdnet-sync/v1` protocol over `weirdnet-net` 0.6.0.
 
-[Unreleased]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.7...HEAD
+[Unreleased]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.7...v0.9.0
 [0.8.7]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.6...v0.8.7
 [0.8.6]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.5...v0.8.6
 [0.8.5]: https://github.com/WeirdBrains/weirdnet-sync/compare/v0.8.4...v0.8.5
